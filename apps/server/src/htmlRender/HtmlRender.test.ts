@@ -16,7 +16,8 @@ import * as NodeDgram from "node:dgram";
 import * as NodeHttp from "node:http";
 import * as NodeURL from "node:url";
 
-import { resolveAttachmentPathById } from "../attachmentStore.ts";
+import { liveDataPath } from "../attachmentPaths.ts";
+import { removeAttachmentFiles, resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "./HtmlRender.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
@@ -417,6 +418,56 @@ describe("HtmlRender", () => {
       expect(yield* mcpSessions.takeHtmlRender(threadId, { ...page, html: null })).toEqual(first);
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(second);
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toBe(undefined);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("starts a page from its data file and removes what it kept with the page", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const threadId = ThreadId.make("thread-html-data");
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-html-data-" });
+      const data = path.join(directory, "progress.json");
+      // Neither the closing tag nor the image path may be read as part of the page.
+      yield* fileSystem.writeFileString(data, '{"note":"</script><b>","file":"/t3-missing/a.png"}');
+      const page = { html: "<p>Progress</p>", title: "Progress", height: 200, threadId };
+      const { attachmentId } = yield* htmlRender.publish({ localImages: true, ...page, data });
+      const stored =
+        resolveAttachmentPathById({ attachmentsDir: config.attachmentsDir, attachmentId }) ?? "";
+      expect(yield* fileSystem.readFileString(stored)).toContain(
+        'id="t3-data">{"note":"\\u003c/script>\\u003cb>","file":"/t3-missing/a.png"}</script>',
+      );
+      expect(yield* fileSystem.exists(liveDataPath(stored))).toBe(true);
+      yield* removeAttachmentFiles(fileSystem, stored);
+      expect(yield* fileSystem.exists(liveDataPath(stored))).toBe(false);
+
+      const text = path.join(directory, "notes.txt");
+      yield* fileSystem.writeFileString(text, "{}");
+      const invalid = path.join(directory, "invalid.json");
+      yield* fileSystem.writeFileString(invalid, "API_KEY=abc123");
+      const hardLinked = path.join(directory, "linked.json");
+      yield* fileSystem.link(text, hardLinked);
+      const huge = path.join(directory, "huge.json");
+      yield* fileSystem.writeFileString(huge, `"${"a".repeat(256 * 1024)}"`);
+      const internal = path.join(config.secretsDir, "key.json");
+      yield* fileSystem.makeDirectory(config.secretsDir, { recursive: true });
+      yield* fileSystem.writeFileString(internal, "{}");
+      for (const file of [
+        "progress.json",
+        path.join(directory, "missing.json"),
+        text,
+        invalid,
+        hardLinked,
+        huge,
+        internal,
+      ]) {
+        const error = yield* htmlRender
+          .publish({ localImages: true, ...page, data: file })
+          .pipe(Effect.flip);
+        expect(error._tag, file).toBe("HtmlRenderDataFileError");
+      }
     }).pipe(Effect.provide(layerTest)),
   );
 

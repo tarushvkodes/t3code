@@ -118,6 +118,7 @@ export function HtmlRenderFrame(props: {
             onCite={props.onCite}
             className="block size-full"
             containScroll
+            onLiveUrlExpired={refresh}
             awaitingHeight={knownHeight === undefined}
             onContentHeight={(displayHeight, measured) => {
               // A held page asks for more than it gets, so its height would reopen it taller.
@@ -173,6 +174,7 @@ export function HtmlRenderFrame(props: {
               threadRef={props.threadRef}
               onAskInSideChat={props.onAskInSideChat}
               onCite={props.onCite}
+              onLiveUrlExpired={refresh}
               onClose={() => setExpandedSrc(null)}
             />
           ) : null}

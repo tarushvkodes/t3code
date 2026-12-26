@@ -46,6 +46,7 @@ import * as Stream from "effect/Stream";
 import { base64UrlDecodeUtf8, base64UrlEncode } from "../auth/utils.ts";
 import * as AssetSigner from "./AssetSigner.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import { liveDataPath } from "../attachmentPaths.ts";
 import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { findThemeBackground } from "../environmentTheme.ts";
@@ -224,6 +225,8 @@ export type ResolvedAsset =
       readonly file?: OpenMediaFile;
       readonly renderIntent?: "mcp-app" | "file-preview";
       readonly mcpAppDocumentProof?: string;
+      /** A published page that follows a data file. Only attachments can: the server wrote them. */
+      readonly liveData?: true;
     }
   | {
       readonly kind: "bytes";
@@ -1050,9 +1053,16 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       claims.mcpAppDocumentId !== undefined
         ? yield* signer.sign(`mcp-app-document:${encodedPayload}`).pipe(Effect.option)
         : Option.none();
+    const liveData =
+      claims.mimeType === "text/html" && !claims.download && claims.renderIntent === undefined
+        ? yield* fileSystem
+            .exists(liveDataPath(attachmentPath))
+            .pipe(Effect.orElseSucceed(() => false))
+        : false;
     return {
       kind: "file",
       path: attachmentPath,
+      ...(liveData ? { liveData } : {}),
       ...(claims.download ? { download: true } : {}),
       ...(claims.fileName !== undefined ? { fileName: claims.fileName } : {}),
       ...(claims.mimeType !== undefined ? { mimeType: claims.mimeType } : {}),

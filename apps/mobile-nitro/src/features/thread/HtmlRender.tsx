@@ -12,8 +12,10 @@ import {
   readHtmlRenderSelection,
   htmlRenderFileName,
   htmlRenderFrameHeight,
+  htmlRenderLiveUrlMessage,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
+  isHtmlRenderLiveUrlRequest,
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
@@ -93,6 +95,8 @@ function HtmlRenderFrame(props: {
   readonly nested: boolean;
   readonly onLoad: () => void;
   readonly onLoadError?: () => void;
+  /** Signs a new URL for a page that outlived its own and still follows a data file. */
+  readonly onLiveUrlExpired: () => Promise<string | null>;
 }) {
   const m = useMessages();
   const colors = useTheme();
@@ -160,6 +164,16 @@ function HtmlRenderFrame(props: {
         onTerminate={restart}
         onMessage={(data) => {
           const message = parseMessage(data);
+          if (isHtmlRenderLiveUrlRequest(message)) {
+            void props.onLiveUrlExpired().then(
+              (url) => {
+                if (url !== null) post.current?.(htmlRenderLiveUrlMessage(url));
+              },
+              // The page asks again on its next refused poll.
+              () => undefined,
+            );
+            return;
+          }
           const selection = readHtmlRenderSelection(message);
           if (selection !== undefined) setSelected(selection?.text ?? "");
           if (selection && props.nested && container.current) {
@@ -264,6 +278,7 @@ function useHtmlRenderPage(environmentId: EnvironmentId, resource: AssetResource
       loaded.current = true;
     },
     handleLoadError,
+    handleLiveUrlExpired: () => refreshAssetUrl(environmentId, resource),
     /** Loads a page again that failed or has not finished. */
     handleNewSession: () => {
       if (uri === null || (loaded.current && !failed)) return;
@@ -370,6 +385,7 @@ export function TimelineHtmlRender(props: {
             nested
             onLoad={page.handleLoad}
             onLoadError={page.handleLoadError}
+            onLiveUrlExpired={page.handleLiveUrlExpired}
           />
         ) : page.failed ? (
           <>
@@ -420,6 +436,7 @@ export function HtmlRenderScreen() {
           nested={false}
           onLoad={page.handleLoad}
           onLoadError={page.handleLoadError}
+          onLiveUrlExpired={page.handleLiveUrlExpired}
         />
       ) : page.failed ? (
         <PageUnavailable onReload={page.reload} />

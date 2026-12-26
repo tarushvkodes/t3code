@@ -12,6 +12,7 @@ import {
   htmlRenderTheme,
   htmlRenderThemeFragment,
   injectHtmlRenderBootstrap,
+  injectHtmlRenderData,
   type HtmlRenderReference,
 } from "@t3tools/shared/htmlRender";
 import {
@@ -31,7 +32,6 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { openMediaFile } from "../assets/MediaFile.ts";
 import { extractedTextPath, resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import { createAttachmentId, removeAttachmentFiles } from "../attachmentStore.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
@@ -39,6 +39,8 @@ import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
 import { decodeHtmlAttribute } from "../project/ProjectFaviconResolver.ts";
 import * as HeadlessChrome from "./headlessChrome.ts";
+import * as LiveData from "./liveData.ts";
+import { readUnlinkedFile } from "./unlinkedFile.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
@@ -210,7 +212,10 @@ export type HtmlRenderPrepareError =
   | HtmlRenderPageTooLargeError
   | HtmlRenderViewportHeightError;
 
-export type HtmlRenderSource = { readonly html: string } | { readonly path: string };
+export type HtmlRenderSource = ({ readonly html: string } | { readonly path: string }) & {
+  /** A JSON file the page starts from and, once published, follows. */
+  readonly data?: string | undefined;
+};
 
 export interface HtmlPreview {
   readonly png: string;
@@ -238,6 +243,7 @@ export class HtmlRender extends Context.Service<
       },
     ) => Effect.Effect<
       HtmlRenderReference,
+      | LiveData.HtmlRenderDataFileError
       | HtmlRenderFileError
       | HtmlRenderFileNotFoundError
       | HtmlRenderFileTooLargeError
@@ -253,6 +259,7 @@ export class HtmlRender extends Context.Service<
       },
     ) => Effect.Effect<
       HtmlPreview,
+      | LiveData.HtmlRenderDataFileError
       | HtmlRenderFileError
       | HtmlRenderFileNotFoundError
       | HtmlRenderFileTooLargeError
@@ -567,7 +574,10 @@ const make = Effect.gen(function* () {
   const threadViewers = yield* ThreadViewers.ThreadViewers;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const services = yield* Effect.context<
-    FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+    | FileSystem.FileSystem
+    | Path.Path
+    | ChildProcessSpawner.ChildProcessSpawner
+    | ServerConfig.ServerConfig
   >();
   const browsers = yield* Semaphore.make(MAX_CONCURRENT_BROWSERS);
   // Keep Chrome sandboxed unless explicitly disabled; root must opt out to run.
@@ -663,39 +673,21 @@ const make = Effect.gen(function* () {
     if (!HTML_FILE_EXTENSION.test(realPath) || (yield* isServerInternalPath(realPath))) {
       return yield* unreadable;
     }
-    // Open without following links and recheck the path, so a link or FIFO swapped in is refused.
-    const html = yield* Effect.scoped(
-      Effect.gen(function* () {
-        const file = yield* openMediaFile(realPath).pipe(
-          Effect.mapError((cause) => new HtmlRenderFileError({ path: filePath, cause })),
-        );
-        // Unlike client reads, the caller may be sandboxed: a second hard link could give any
-        // file an .html name.
-        if (file === null || file.info.nlink !== 1n) return yield* unreadable;
-        if (file.info.size > BigInt(MAX_PAGE_BYTES)) {
-          return yield* new HtmlRenderFileTooLargeError({
-            path: filePath,
-            sizeBytes: Number(file.info.size),
-          });
-        }
-        // One read may return fewer bytes, so fill up to the checked size; growth past it is ignored.
-        return yield* Effect.tryPromise({
-          try: async () => {
-            const buffer = Buffer.alloc(Number(file.info.size));
-            let filled = 0;
-            while (filled < buffer.length) {
-              const { bytesRead } = await file.handle.read(buffer, filled, buffer.length - filled);
-              if (bytesRead === 0) break;
-              filled += bytesRead;
-            }
-            return buffer.toString("utf8", 0, filled);
-          },
-          catch: (cause) => new HtmlRenderFileError({ path: filePath, cause }),
-        });
-      }),
+    const file = yield* readUnlinkedFile(realPath, MAX_PAGE_BYTES).pipe(
+      Effect.mapError((cause) => new HtmlRenderFileError({ path: filePath, cause })),
     );
+    if (file === null) return yield* unreadable;
+    if ("tooLarge" in file) {
+      return yield* new HtmlRenderFileTooLargeError({ path: filePath, sizeBytes: file.tooLarge });
+    }
+    const html = file.text;
     return HTML_DOCUMENT_START.test(html) ? html : yield* unreadable;
   });
+
+  const readData = (source: string | undefined) =>
+    source === undefined
+      ? Effect.undefined
+      : LiveData.readSource(source).pipe(Effect.provideContext(services));
 
   const readSource = (input: HtmlRenderSource) =>
     "path" in input ? readPageFile(input.path) : Effect.succeed(input.html);
@@ -724,7 +716,10 @@ const make = Effect.gen(function* () {
     },
   ) {
     const source = yield* readSource(input);
-    const html = yield* prepare(source, input.localImages);
+    const data = yield* readData(input.data);
+    const prepared = yield* prepare(source, input.localImages);
+    // After the images: a path inside the data is not an image to inline.
+    const html = data === undefined ? prepared : injectHtmlRenderData(prepared, data);
     // The `-html` id suffix makes the asset route serve it as a sandboxed text/html document.
     const attachmentId = createAttachmentId(input.threadId, "html");
     const filePath =
@@ -743,6 +738,13 @@ const make = Effect.gen(function* () {
       height: clampHtmlRenderHeight(input.height),
     };
     return yield* fileSystem.writeFileString(filePath, html).pipe(
+      Effect.andThen(
+        input.data === undefined || data === undefined
+          ? Effect.void
+          : LiveData.follow(filePath, { source: input.data, json: data }).pipe(
+              Effect.provideContext(services),
+            ),
+      ),
       Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
       Effect.uninterruptible,
       Effect.andThen(measure(html)),
@@ -806,6 +808,7 @@ const make = Effect.gen(function* () {
     const appearance = input.appearance ?? viewerTheme?.appearance ?? "dark";
     const source = yield* readSource(input);
     yield* rejectViewportHeight(source);
+    const data = yield* readData(input.data);
     const inlined = yield* inline(source, input.localImages);
     const executable = yield* previewBrowser.executable;
     const baseTheme = htmlRenderTheme(
@@ -831,7 +834,7 @@ const make = Effect.gen(function* () {
       HeadlessChrome.captureHtmlScreenshot({
         executable,
         noSandbox,
-        html: inlined.html,
+        html: data === undefined ? inlined.html : injectHtmlRenderData(inlined.html, data),
         width,
         urlFragment: htmlRenderThemeFragment(theme),
         appearance,

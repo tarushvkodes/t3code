@@ -35,6 +35,7 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),
+    data: Schema.optional(Schema.String.annotate({ description: "Data file, as in html_render." })),
     width: Schema.optional(
       Schema.Int.annotate({
         description: `CSS pixels, 240 to 1600. Default ${HTML_RENDER_COLUMN_WIDTH}. Use about 390 for phones.`,
@@ -84,6 +85,12 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
   parameters: Schema.Struct({
     path: Schema.optional(HtmlPath),
     html: Schema.optional(Html),
+    data: Schema.optional(
+      Schema.String.annotate({
+        description:
+          "For progress or other values that change later: absolute path to an existing JSON file (full-access threads). The page's t3.onData(fn) gets the value now and on each file change. Let the job's script rewrite the file; do not render again.",
+      }),
+    ),
     title: Schema.String.check(
       Schema.isMinLength(1),
       Schema.isMaxLength(HTML_RENDER_MAX_TITLE_LENGTH),

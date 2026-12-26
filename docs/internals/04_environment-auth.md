@@ -174,3 +174,8 @@ also serves the files that page loads (styles, scripts, images, media, fonts and
 the page's own folder and the folders below it. It serves no hidden file, and no file that a link
 in that folder points to outside it. Because `filesystem:read` is checked only at mint time, an
 issued URL remains valid until it expires even if the session or grant is revoked.
+
+An HTML render can follow a JSON data file for longer than its URL lasts. The page then asks the app
+for a new URL, and the app signs one with the viewer's session. The server must never renew a URL
+for the page itself: expiry is what ends access after a revoke. Only published attachments can have
+a data file, because its path is read from a file beside the page, and a workspace could supply one.

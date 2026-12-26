@@ -22,6 +22,7 @@ export function HtmlRenderDialog(props: {
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onComplete?: () => void;
+  readonly onLiveUrlExpired?: (() => Promise<string | null>) | undefined;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -76,6 +77,7 @@ export function HtmlRenderDialog(props: {
                   awaitingHeight={contentHeight === undefined}
                   onContentHeight={(height) => setContentHeight(height)}
                   {...(props.onComplete ? { onComplete: props.onComplete } : {})}
+                  onLiveUrlExpired={props.onLiveUrlExpired}
                   onCite={props.onCite}
                   onAskInSideChat={props.onAskInSideChat}
                   onSelectionHandled={props.onClose}

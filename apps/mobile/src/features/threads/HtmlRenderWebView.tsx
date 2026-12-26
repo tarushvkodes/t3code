@@ -12,8 +12,10 @@ import {
   readHtmlRenderSelection,
   htmlRenderFileName,
   htmlRenderFrameHeight,
+  htmlRenderLiveUrlMessage,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
+  isHtmlRenderLiveUrlRequest,
   readHtmlRenderImageRequest,
   type HtmlRenderReference,
   type HtmlRenderTheme,
@@ -63,10 +65,12 @@ export function useHtmlRenderTheme() {
   });
 }
 
+function postToPage(view: WebView<object> | null, message: object) {
+  view?.injectJavaScript(`window.postMessage(${JSON.stringify(message)}, "*"); true;`);
+}
+
 function postTheme(view: WebView<object> | null, theme: HtmlRenderTheme) {
-  view?.injectJavaScript(
-    `window.postMessage(${JSON.stringify(htmlRenderThemeMessage(theme))}, "*"); true;`,
-  );
+  postToPage(view, htmlRenderThemeMessage(theme));
 }
 
 const OVERFLOW_MESSAGE_TYPE = "t3-html-render-overflow";
@@ -119,6 +123,8 @@ export function HtmlRenderWebView(props: {
   readonly nested: boolean;
   readonly onLoad?: () => void;
   readonly onLoadError?: () => void;
+  /** Signs a new URL for a page that outlived its own and still follows a data file. */
+  readonly onLiveUrlExpired?: (() => Promise<string | null>) | undefined;
 }) {
   const gt = useGT();
   const locale = useFormattingLocale();
@@ -221,6 +227,16 @@ export function HtmlRenderWebView(props: {
           const image = imagePreviewSource(message);
           if (image !== null) {
             setPreview(image);
+            return;
+          }
+          if (isHtmlRenderLiveUrlRequest(message)) {
+            void props.onLiveUrlExpired?.().then(
+              (url) => {
+                if (url !== null) postToPage(webView.current, htmlRenderLiveUrlMessage(url));
+              },
+              // The page asks again on its next refused poll.
+              () => undefined,
+            );
             return;
           }
           const selection = readHtmlRenderSelection(message);
@@ -371,6 +387,7 @@ export function ThreadHtmlRender(props: {
             onCite={props.onCite}
             nested
             onLoadError={handleLoadError}
+            onLiveUrlExpired={refresh}
           />
         ) : failed || asset._tag === "Failure" ? (
           <>

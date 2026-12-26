@@ -34,7 +34,7 @@ export function AttachmentDocumentBody(props: {
     | "retry"
     | "revision"
   > &
-    Partial<Pick<ReturnType<typeof useAttachmentDocument>, "loadEvents">>;
+    Partial<Pick<ReturnType<typeof useAttachmentDocument>, "loadEvents" | "refreshUrl">>;
   readonly name: string;
   readonly environmentId: EnvironmentId | null;
   readonly onCite?: ((text: string) => boolean) | undefined;
@@ -119,6 +119,7 @@ export function AttachmentDocumentBody(props: {
         uri={document.uri}
         title={props.name}
         nested={false}
+        onLiveUrlExpired={document.refreshUrl}
         {...document.loadEvents}
       />
     ) : (

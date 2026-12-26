@@ -25,7 +25,9 @@ import {
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   htmlRenderHeightFollower,
+  htmlRenderLiveUrlMessage,
   htmlRenderResult,
+  isHtmlRenderLiveUrlRequest,
   readHtmlRenderContentSize,
   readHtmlRenderImageRequest,
   readHtmlRenderSelection,
@@ -386,6 +388,8 @@ export function HtmlRenderDocument(props: {
   /** The page has reported in and finished loading, so it is not an error or cut page. */
   readonly onComplete?: () => void;
   readonly onUnhandledEscape?: () => void;
+  /** Signs a new URL for a page that outlived its own and still follows a data file. */
+  readonly onLiveUrlExpired?: (() => Promise<string | null>) | undefined;
   /** Keeps the page's scrollIntoView calls from scrolling the host, for frames inline in the chat. */
   readonly containScroll?: boolean | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
@@ -526,6 +530,19 @@ export function HtmlRenderDocument(props: {
         // A paused height can land after the frame is gone, and must not be saved for its next mount.
         if (frame.isConnected) props.onContentHeight?.(height, size);
       });
+      return;
+    }
+    if (isHtmlRenderLiveUrlRequest(event.data)) {
+      void props.onLiveUrlExpired?.().then(
+        (url) => {
+          const page = frame.contentWindow;
+          if (url === null || page === null) return;
+          const view = frame.ownerDocument.defaultView ?? window;
+          postMessageFrom(view, page, htmlRenderLiveUrlMessage(url));
+        },
+        // The page asks again on its next refused poll.
+        () => undefined,
+      );
       return;
     }
     const active = frame.ownerDocument.activeElement;

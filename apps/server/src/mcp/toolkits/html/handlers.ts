@@ -8,6 +8,7 @@ import { loadCaller } from "../../threadAccess.ts";
 import { HtmlPreviewToolkit, HtmlRenderToolkit, type HtmlToolkit } from "./tools.ts";
 
 const INVALID_PAGE_ERRORS = new Set([
+  "HtmlRenderDataFileError",
   "HtmlRenderFileError",
   "HtmlRenderFileNotFoundError",
   "HtmlRenderFileTooLargeError",
@@ -28,19 +29,29 @@ const toFailure = (error: { readonly _tag: string; readonly message: string }) =
     message: error.message,
   });
 
-// The server reads the file, and each local image the page names, for the caller, so only a thread
-// that reads files without asking may pass a path or name a local image; a supervised thread
-// passes the HTML and image data its provider already let it read.
+// The server reads the page, its data file and each local image the page names for the caller, so
+// only a thread that reads files without asking may name one; a supervised thread passes the HTML
+// and image data its provider already let it read.
 const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
   readonly html?: string | undefined;
   readonly path?: string | undefined;
+  readonly data?: string | undefined;
 }) {
   const { limits } = yield* loadCaller();
   const localImages = limits.runtimeMode === "full-access";
+  // Some models fill an unused input with a space.
+  const data = input.data?.trim() === "" ? undefined : input.data;
+  if (data !== undefined && !localImages) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message:
+        "Put the values in the page instead of data: only full-access threads may pass data.",
+    });
+  }
   // Some models fill the unused html with a space and repeat the call when it is refused.
   const html = input.path !== undefined && input.html?.trim() === "" ? undefined : input.html;
   if (html !== undefined && input.path === undefined) {
-    return { html, localImages };
+    return { html, localImages, data };
   }
   if (input.path === undefined || html !== undefined) {
     return yield* new OrchestratorMcpFailure({
@@ -54,7 +65,7 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
       message: "Pass html instead of path: only full-access threads may pass a path.",
     });
   }
-  return { path: input.path, localImages };
+  return { path: input.path, localImages, data };
 });
 
 const handlers = {

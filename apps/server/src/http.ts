@@ -16,6 +16,8 @@ import {
   FILE_PREVIEW_SCROLL_SCRIPT,
   HTML_RENDER_ESCAPE_SCRIPT,
   HTML_RENDER_FULLSCREEN_PARAM,
+  HTML_RENDER_LIVE_DATA_PARAM,
+  HTML_RENDER_LIVE_SCRIPT,
   HTML_RENDER_SELECTION_PARAM,
   HTML_RENDER_SELECTION_SCRIPT,
 } from "@t3tools/shared/htmlRender";
@@ -87,6 +89,7 @@ import {
   MCP_HTTP_PATH,
 } from "./httpCors.ts";
 import { matchesConditionalHeaders, matchesIfNoneMatch, weakFileEtag } from "./httpConditional.ts";
+import * as LiveData from "./htmlRender/liveData.ts";
 import { allowLongUpload } from "./httpResponseErrorGuard.ts";
 import { requestUrl } from "./requestUrl.ts";
 
@@ -851,6 +854,25 @@ export const withRootRequestSpans = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
     ),
   );
 
+const liveDataResponse = Effect.fn("liveDataResponse")(function* (
+  attachmentPath: string,
+  seenVersion: string,
+) {
+  const headers = {
+    "cache-control": "private, no-store",
+    "x-content-type-options": "nosniff",
+    // The sandboxed page has an opaque origin, which the dev server's origin list cannot name.
+    "access-control-allow-origin": "*",
+  };
+  const latest = yield* LiveData.latest(attachmentPath);
+  if (latest === null) return HttpServerResponse.empty({ status: 404, headers });
+  if (latest.version === seenVersion) return HttpServerResponse.empty({ status: 204, headers });
+  return HttpServerResponse.text(`{"version":"${latest.version}","data":${latest.json}}`, {
+    headers,
+    contentType: "application/json",
+  });
+});
+
 export const layerAssetRoute = HttpRouter.add(
   "GET",
   `${ASSET_ROUTE_PREFIX}/*`,
@@ -914,10 +936,16 @@ export const layerAssetRoute = HttpRouter.add(
         ),
       );
     }
+    const seenVersion = url.value.searchParams.get(HTML_RENDER_LIVE_DATA_PARAM);
+    const liveData = "liveData" in asset;
+    if (liveData && seenVersion !== null) {
+      return yield* liveDataResponse(asset.path, seenVersion);
+    }
     return yield* assetFileResponse(
       {
         ...asset,
         htmlRenderScript:
+          (liveData ? HTML_RENDER_LIVE_SCRIPT : "") +
           (url.value.searchParams.has(HTML_RENDER_FULLSCREEN_PARAM)
             ? HTML_RENDER_ESCAPE_SCRIPT
             : "") +

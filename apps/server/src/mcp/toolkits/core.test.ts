@@ -337,6 +337,24 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
       expect(yield* byPath(name, fullAccess, " "), name).toContain("does not exist");
       expect(yield* byPath(name, fullAccess, "<p>Hi</p>"), name).toContain("exactly one of");
     }
+    const withData = (caller: McpInvocationContext.McpInvocationScope) =>
+      server
+        .callTool({
+          name: "html_render",
+          arguments: {
+            html: "<p>Hi</p>",
+            data: "/t3-missing-dir/progress.json",
+            title: "Progress",
+            height: 240,
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, caller),
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.map((result) => JSON.stringify(result.content)),
+        );
+    expect(yield* withData(scope)).toContain("only full-access threads may pass data");
+    expect(yield* withData(fullAccess)).toContain("not a readable JSON data file");
     // Inlining a local image is a read the server does for the caller as well, however the
     // reference is spelled.
     const withLocalImage = (

@@ -18,6 +18,7 @@ import {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { PROJECT_FAVICON_FALLBACK_MARKER } from "@t3tools/shared/projectFavicon";
+import { HTML_RENDER_LIVE_DATA_PARAM, HTML_RENDER_LIVE_SCRIPT } from "@t3tools/shared/htmlRender";
 import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -45,6 +46,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import * as LiveData from "../htmlRender/liveData.ts";
 import { assetFileResponse, layerAssetRoute } from "../http.ts";
 import { ASSET_ROUTE_PREFIX, issueAssetUrl, readMcpAppHtml, resolveAsset } from "./AssetAccess.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
@@ -2034,6 +2036,110 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
         expect(yield* Effect.promise(() => unchanged.text())).toBe("");
       }),
     ),
+  );
+
+  it.effect("serves a published page's data file until its signed URL expires", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const shared = yield* Layer.build(
+          Layer.mergeAll(layerTest, Layer.succeed(Orchestrator.OrchestratorV2, orchestrator)),
+        );
+        yield* Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const config = yield* ServerConfig.ServerConfig;
+          const { handler, dispose } = HttpRouter.toWebHandler(
+            layerAssetRoute.pipe(Layer.provideMerge(Layer.succeedContext(shared))),
+            { disableLogger: true },
+          );
+          yield* Effect.addFinalizer(() => Effect.promise(dispose));
+          const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-live-data-" });
+          const source = path.join(directory, "progress.json");
+          const attachmentId = "thread-1-00000000-0000-4000-8000-000000000041-html";
+          const page = path.join(config.attachmentsDir, `${attachmentId}.html`);
+          yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+          yield* fs.writeFileString(page, "<!doctype html><p>Progress</p>");
+          yield* fs.writeFileString(source, '{"done":1}');
+          yield* LiveData.follow(page, { source, json: '{"done":1}' });
+          const issued = yield* issueAssetUrl({
+            resource: {
+              _tag: "attachment",
+              attachmentId,
+              mimeType: "text/html",
+              disposition: "inline",
+            },
+          });
+          const poll = (version: string) =>
+            Effect.promise(async () => {
+              const response = await handler(
+                new Request(
+                  `http://localhost${issued.relativeUrl}?${HTML_RENDER_LIVE_DATA_PARAM}=${version}`,
+                  { headers: { origin: "null" } },
+                ),
+              );
+              const body = await response.text();
+              return {
+                status: response.status,
+                origin: response.headers.get("access-control-allow-origin"),
+                ...(body.startsWith("{") ? JSON.parse(body) : {}),
+              };
+            });
+
+          const document = yield* Effect.promise(() =>
+            handler(new Request(`http://localhost${issued.relativeUrl}`)).then((r) => r.text()),
+          );
+          expect(document).toContain(HTML_RENDER_LIVE_SCRIPT);
+
+          const first = yield* poll("");
+          expect(first).toMatchObject({ status: 200, origin: "*", data: { done: 1 } });
+          expect(yield* poll(first.version)).toMatchObject({ status: 204 });
+          yield* fs.writeFileString(source, '{"done":2}');
+          const second = yield* poll(first.version);
+          expect(second).toMatchObject({ status: 200, data: { done: 2 } });
+
+          // A half-written file, one swapped for a link to another file, and a deleted one all
+          // keep the last good value.
+          yield* fs.writeFileString(source, '{"done":');
+          expect(yield* poll("")).toMatchObject({ data: { done: 2 } });
+          if (symlinksSupported) {
+            const secret = path.join(directory, "secret.txt");
+            yield* fs.writeFileString(secret, '{"token":"abc"}');
+            yield* fs.remove(source);
+            yield* fs.symlink(secret, source);
+            expect(yield* poll("")).toMatchObject({ data: { done: 2 } });
+          }
+          yield* fs.remove(source);
+          expect(yield* poll("")).toMatchObject({ data: { done: 2 } });
+
+          yield* TestClock.adjust("2 hours");
+          expect(yield* poll("")).toEqual({ status: 404, origin: null });
+        }).pipe(Effect.provide(shared));
+      }),
+    ),
+  );
+
+  it.effect("ignores a live data file that a workspace places beside its own page", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-live-workspace-" });
+      const page = path.join(workspaceRoot, "report.html");
+      const secret = path.join(workspaceRoot, "secret.json");
+      yield* fs.writeFileString(page, "<!doctype html><p>Report</p>");
+      yield* fs.writeFileString(secret, '{"token":"abc"}');
+      yield* LiveData.follow(page, { source: secret, json: "{}" });
+      const issued = yield* issueAssetUrl({
+        resource: {
+          _tag: "workspace-file",
+          threadId: ThreadId.make("thread-live-workspace"),
+          path: "report.html",
+        },
+        workspaceRoot,
+      });
+      const [token, name] = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length).split("/");
+      expect(yield* resolveAsset(token!, name!)).not.toHaveProperty("liveData");
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect(

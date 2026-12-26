@@ -35,6 +35,11 @@ export function extractedTextPath(path: string) {
   return cache ? `${cache.base}-v${cache.version}.txt` : `${path}.txt`;
 }
 
+/** Names the JSON file a published page follows, and keeps the last good value read from it. */
+export function liveDataPath(path: string) {
+  return `${path}.live.json`;
+}
+
 export function attachmentStoragePaths(path: string) {
   const paths = [path];
   const cache = textCache(path);
@@ -42,6 +47,7 @@ export function attachmentStoragePaths(path: string) {
     for (let v = cache.version; v >= 2; v--) paths.push(`${cache.base}-v${v}.txt`);
   }
   paths.push(`${path}.txt`);
+  if (path.endsWith(".html")) paths.push(liveDataPath(path));
   return paths;
 }
 

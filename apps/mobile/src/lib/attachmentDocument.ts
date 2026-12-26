@@ -276,6 +276,8 @@ export function useAttachmentDocument(input: {
     },
     /** For a web view that loads `uri`. A load that fails is tried once more, then the error shows. */
     loadEvents: { onLoad: handleLoad, onLoadError: handleLoadError },
+    /** Signs a new URL without reloading what is shown. */
+    refreshUrl: refresh,
     share,
     sharing,
   };

@@ -16,3 +16,8 @@ export const FILE_PREVIEW_SCROLL_METHOD = "t3/notifications/file-preview-scroll"
 export const FILE_PREVIEW_RESTORE_SCROLL_METHOD = "t3/file-preview/restore-scroll";
 export const FILE_PREVIEW_SCROLL_RESTORED_METHOD = "t3/notifications/file-preview-scroll-restored";
 export const SELECTION_METHOD = "t3/notifications/selection";
+
+export const LIVE_DATA_PARAM = "t3-live";
+export const LIVE_DATA_EVENT = "t3:data";
+export const LIVE_DATA_URL_REQUEST_METHOD = "t3/notifications/live-data-url-expired";
+export const LIVE_DATA_URL_METHOD = "t3/notifications/live-data-url";

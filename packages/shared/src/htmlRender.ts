@@ -19,11 +19,16 @@ import {
   FILE_PREVIEW_SCROLL_METHOD,
   FILE_PREVIEW_RESTORE_SCROLL_METHOD,
   FILE_PREVIEW_SCROLL_RESTORED_METHOD,
+  LIVE_DATA_PARAM,
+  LIVE_DATA_URL_METHOD,
+  LIVE_DATA_URL_REQUEST_METHOD,
 } from "./htmlRender/protocol.ts";
 import {
   base as baseCss,
   bootstrap,
+  data as dataScript,
   escape,
+  live,
   nativeOpenImage,
   selection,
   filePreviewScroll,
@@ -572,6 +577,8 @@ function hasViewportMeta(markup: string): boolean {
   return false;
 }
 
+const BOOTSTRAP_SCRIPT = `<script>${bootstrap}</script>`;
+
 function bootstrapMarkup(markup: string): string {
   const dark = htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark");
   const light = htmlRenderTheme(T3_CODE_LIGHT_THEME_COLORS, "light");
@@ -583,7 +590,7 @@ function bootstrapMarkup(markup: string): string {
       : '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<style id="t3-theme">${defaultCss}</style>`,
     `<style>${baseCss}</style>`,
-    `<script>${bootstrap}</script>`,
+    BOOTSTRAP_SCRIPT,
   ].join("");
 }
 
@@ -633,6 +640,34 @@ export function injectHtmlRenderBootstrap(html: string): string {
     return `${html.slice(0, at)}<head>${markup}</head>${html.slice(at)}`;
   }
   return `<!doctype html><head>${markup}</head>${html}`;
+}
+
+/** Gives a page that already has the bootstrap `t3.onData`, starting from `json`. */
+export function injectHtmlRenderData(html: string, json: string): string {
+  const at = html.indexOf(BOOTSTRAP_SCRIPT) + BOOTSTRAP_SCRIPT.length;
+  // The parser ends the element at `</script`, wherever it stands in the JSON.
+  const inert = json.replaceAll("<", "\\u003c");
+  return `${html.slice(0, at)}<script type="application/json" id="t3-data">${inert}</script><script>${dataScript}</script>${html.slice(at)}`;
+}
+
+export const HTML_RENDER_LIVE_DATA_PARAM = LIVE_DATA_PARAM;
+
+// Served with a page that has live data, never stored in it: a downloaded page or a guest's copy
+// has no signed URL to poll.
+export const HTML_RENDER_LIVE_SCRIPT = `<script>${live}</script>`;
+
+/** The page's signed URL expired. Answer with `htmlRenderLiveUrlMessage`. */
+export function isHtmlRenderLiveUrlRequest(data: unknown): boolean {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    (data as Record<string, unknown>).jsonrpc === "2.0" &&
+    (data as Record<string, unknown>).method === LIVE_DATA_URL_REQUEST_METHOD
+  );
+}
+
+export function htmlRenderLiveUrlMessage(url: string) {
+  return { jsonrpc: "2.0", method: LIVE_DATA_URL_METHOD, params: { url } } as const;
 }
 
 export interface FilePreviewScroll {
